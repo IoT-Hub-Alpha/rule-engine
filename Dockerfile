@@ -4,8 +4,8 @@ FROM maven:3.9-eclipse-temurin-17 AS builder
 WORKDIR /build
 
 # Copy source (from project root context)
-COPY rule-engine/pom.xml .
-COPY rule-engine/src ./src
+COPY services/rule-engine/pom.xml .
+COPY services/rule-engine/src ./src
 
 # Build JAR
 RUN mvn clean package -DskipTests
