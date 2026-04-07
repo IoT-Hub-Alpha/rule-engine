@@ -17,6 +17,11 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.UnsupportedEncodingException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -125,9 +130,25 @@ public class RuleConsumer {
         String deviceIdStr = (String) data.get("device_id");
         Map<String, Object> payloadMap = (Map<String, Object>) data.get("payload");
 
-        if (deviceIdStr == null || payloadMap == null) {
-            logger.error("Invalid telemetry message format: {}", payload);
-            throw new IllegalArgumentException("Missing required fields: device_id or payload");
+        if (payloadMap == null) {
+            logger.error("Invalid telemetry message format - missing payload: {}", payload);
+            throw new IllegalArgumentException("Missing required field: payload");
+        }
+
+        // Fallback: if device_id missing, derive from serial_number using UUID5
+        if (deviceIdStr == null || deviceIdStr.isEmpty()) {
+            String serialNumber = (String) data.get("serial_number");
+            if (serialNumber == null || serialNumber.isEmpty()) {
+                logger.error("Invalid telemetry message format - missing device_id and serial_number: {}", payload);
+                throw new IllegalArgumentException("Missing device_id and serial_number");
+            }
+            try {
+                deviceIdStr = uuid5DnsNamespace(serialNumber).toString();
+                logger.debug("Derived device_id from serial_number: {} -> {}", serialNumber, deviceIdStr);
+            } catch (Exception e) {
+                logger.error("Failed to derive device_id from serial_number: {}", e.getMessage());
+                throw new IllegalArgumentException("Failed to derive device_id from serial_number");
+            }
         }
 
         // Get timestamp from payload, fallback to received_at
@@ -141,9 +162,16 @@ public class RuleConsumer {
             throw new IllegalArgumentException("Missing timestamp");
         }
 
+        // Extract value with null check
+        Object rawValue = payloadMap.get("value");
+        if (rawValue == null) {
+            logger.error("Invalid telemetry message format - missing value in payload: {}", payload);
+            throw new IllegalArgumentException("Missing required field: payload.value");
+        }
+
         UUID deviceId = UUID.fromString(deviceIdStr);
         Instant timestamp = Instant.parse(timestampStr);
-        double value = ((Number) payloadMap.get("value")).doubleValue();
+        double value = ((Number) rawValue).doubleValue();
 
         TelemetryPoint point = new TelemetryPoint(timestamp, value);
 
@@ -209,6 +237,38 @@ public class RuleConsumer {
             logger.error("Error creating event message for rule {}: {}",
                 ruleId, e.getMessage(), e);
         }
+    }
+
+    /**
+     * Generate UUID5 using DNS namespace (same as Python's uuid.uuid5(NAMESPACE_DNS, name)).
+     * Java has no built-in UUID5, so we implement it using SHA-1 per RFC 4122 section 4.3.
+     */
+    private static UUID uuid5DnsNamespace(String name) throws NoSuchAlgorithmException {
+        UUID NAMESPACE_DNS = UUID.fromString("6ba7b810-9dad-11d1-80b4-00c04fd430c8");
+        byte[] ns = toBytes(NAMESPACE_DNS);
+        byte[] nb = name.getBytes(StandardCharsets.UTF_8);
+        byte[] buf = new byte[ns.length + nb.length];
+        System.arraycopy(ns, 0, buf, 0, ns.length);
+        System.arraycopy(nb, 0, buf, ns.length, nb.length);
+
+        byte[] hash = MessageDigest.getInstance("SHA-1").digest(buf);
+
+        // Set version (5) and variant bits per RFC 4122
+        hash[6] = (byte) ((hash[6] & 0x0f) | 0x50);
+        hash[8] = (byte) ((hash[8] & 0x3f) | 0x80);
+
+        ByteBuffer bb = ByteBuffer.wrap(hash);
+        return new UUID(bb.getLong(), bb.getLong());
+    }
+
+    /**
+     * Convert UUID to byte array (16 bytes: 8 for MSB, 8 for LSB).
+     */
+    private static byte[] toBytes(UUID uuid) {
+        ByteBuffer bb = ByteBuffer.wrap(new byte[16]);
+        bb.putLong(uuid.getMostSignificantBits());
+        bb.putLong(uuid.getLeastSignificantBits());
+        return bb.array();
     }
 
     /**

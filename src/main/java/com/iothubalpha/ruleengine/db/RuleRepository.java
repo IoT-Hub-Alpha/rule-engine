@@ -46,8 +46,8 @@ public class RuleRepository {
 
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
-                    UUID ruleId = (UUID) rs.getObject("id");
-                    UUID devId = (UUID) rs.getObject("device_id");
+                    UUID ruleId = UUID.fromString(rs.getString("id"));
+                    UUID devId = UUID.fromString(rs.getString("device_id"));
                     String name = rs.getString("name");
                     String conditionJson = rs.getString("condition");
                     boolean isEnabled = rs.getBoolean("is_enabled");
